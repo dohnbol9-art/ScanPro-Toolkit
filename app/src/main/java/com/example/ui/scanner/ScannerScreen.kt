@@ -20,6 +20,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -27,8 +28,10 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -39,16 +42,12 @@ import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Cameraswitch
 import androidx.compose.material.icons.filled.FlashOff
 import androidx.compose.material.icons.filled.FlashOn
-import androidx.compose.material.icons.filled.HelpOutline
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.ListAlt
 import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.VolumeDown
-import androidx.compose.material.icons.filled.VolumeOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -66,16 +65,15 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.example.model.BarcodeFormatType
+import com.example.ScanProApp
 import com.example.scanner.CameraScannerManager
 import com.example.security.IntentLauncher
 import com.example.ui.navigation.Screen
@@ -105,6 +103,7 @@ fun ScannerScreen(
 
     LaunchedEffect(Unit) {
         if (!hasCameraPermission) {
+            ScanProApp.instance.adManager.suppressAppOpenForExternalIntent()
             permissionLauncher.launch(Manifest.permission.CAMERA)
         }
         if (initialMode == "batch") {
@@ -124,8 +123,8 @@ fun ScannerScreen(
         CameraScannerManager(context) { scannedRecord ->
             viewModel.onBarcodeDetected(scannedRecord) { savedId ->
                 val activity = context as? android.app.Activity
-                com.example.ScanProApp.instance.adManager.recordScanAction()
-                com.example.ScanProApp.instance.adManager.showInterstitial(activity) {
+                ScanProApp.instance.adManager.recordScanAction()
+                ScanProApp.instance.adManager.showInterstitial(activity) {
                     onNavigate(Screen.ResultDetail.createRoute(savedId))
                 }
             }
@@ -133,11 +132,13 @@ fun ScannerScreen(
     }
 
     DisposableEffect(Unit) {
+        ScanProApp.instance.adManager.setScannerScreenActive(true)
         scannerManager.isVibrationEnabled = isVibrationEnabled
         scannerManager.isBeepEnabled = isBeepEnabled
         scannerManager.isBatchMode = isBatchMode
 
         onDispose {
+            ScanProApp.instance.adManager.setScannerScreenActive(false)
             scannerManager.release()
         }
     }
@@ -213,6 +214,7 @@ fun ScannerScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .align(Alignment.TopCenter)
+                    .statusBarsPadding()
                     .padding(top = 8.dp)
             )
 
@@ -247,6 +249,7 @@ fun ScannerScreen(
                 isBatchMode = isBatchMode,
                 batchCount = batchItems.size,
                 onPickImage = {
+                    ScanProApp.instance.adManager.suppressAppOpenForExternalIntent()
                     photoPickerLauncher.launch(
                         PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                     )
@@ -259,16 +262,23 @@ fun ScannerScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .align(Alignment.BottomCenter)
-                    .padding(bottom = 24.dp, start = 20.dp, end = 20.dp)
+                    .navigationBarsPadding()
+                    .padding(bottom = 20.dp, start = 20.dp, end = 20.dp)
             )
 
         } else {
             // Permission Denied Card
             CameraPermissionDeniedCard(
-                onRequestPermission = { permissionLauncher.launch(Manifest.permission.CAMERA) },
+                onRequestPermission = {
+                    ScanProApp.instance.adManager.suppressAppOpenForExternalIntent()
+                    permissionLauncher.launch(Manifest.permission.CAMERA)
+                },
                 onOpenSettings = { IntentLauncher.openAppSettings(context) },
                 onBack = onBack,
-                modifier = Modifier.align(Alignment.Center)
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
             )
         }
     }
@@ -460,64 +470,65 @@ private fun ScannerOverlay(
         label = "laser_y"
     )
 
-    Box(
+    BoxWithConstraints(
         modifier = modifier,
         contentAlignment = Alignment.Center
     ) {
-        // Central Reticle Box (280dp x 280dp)
-        Box(
-            modifier = Modifier
-                .size(280.dp)
-                .testTag("scanner_reticle_frame")
-        ) {
-            // Draw Reticle Corners & Laser Beam
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                val strokeWidth = 5.dp.toPx()
-                val cornerLength = 28.dp.toPx()
-                val cyan = Color(0xFF00F2D1)
+        val reticleSize = (minOf(maxWidth, maxHeight) * 0.62f).coerceIn(200.dp, 300.dp)
 
-                // Top-Left Corner
-                drawLine(cyan, Offset(0f, 0f), Offset(cornerLength, 0f), strokeWidth)
-                drawLine(cyan, Offset(0f, 0f), Offset(0f, cornerLength), strokeWidth)
-
-                // Top-Right Corner
-                drawLine(cyan, Offset(size.width, 0f), Offset(size.width - cornerLength, 0f), strokeWidth)
-                drawLine(cyan, Offset(size.width, 0f), Offset(size.width, cornerLength), strokeWidth)
-
-                // Bottom-Left Corner
-                drawLine(cyan, Offset(0f, size.height), Offset(cornerLength, size.height), strokeWidth)
-                drawLine(cyan, Offset(0f, size.height), Offset(0f, size.height - cornerLength), strokeWidth)
-
-                // Bottom-Right Corner
-                drawLine(cyan, Offset(size.width, size.height), Offset(size.width - cornerLength, size.height), strokeWidth)
-                drawLine(cyan, Offset(size.width, size.height), Offset(size.width, size.height - cornerLength), strokeWidth)
-
-                // Oscillating Laser Beam
-                val beamY = size.height * laserProgress
-                drawLine(
-                    brush = Brush.horizontalGradient(
-                        colors = listOf(
-                            Color(0x0000F2D1),
-                            Color(0xFF00F2D1),
-                            Color(0xFFFFFFFF),
-                            Color(0xFF00F2D1),
-                            Color(0x0000F2D1)
-                        )
-                    ),
-                    start = Offset(0f, beamY),
-                    end = Offset(size.width, beamY),
-                    strokeWidth = 3.dp.toPx()
-                )
-            }
-        }
-
-        // Instructional Tip Below Reticle
         Column(
-            modifier = Modifier
-                .align(Alignment.Center)
-                .padding(top = 330.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
         ) {
+            // Responsive Central Reticle Box
+            Box(
+                modifier = Modifier
+                    .size(reticleSize)
+                    .testTag("scanner_reticle_frame")
+            ) {
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    val strokeWidth = 5.dp.toPx()
+                    val cornerLength = 28.dp.toPx()
+                    val cyan = Color(0xFF00F2D1)
+
+                    // Top-Left Corner
+                    drawLine(cyan, Offset(0f, 0f), Offset(cornerLength, 0f), strokeWidth)
+                    drawLine(cyan, Offset(0f, 0f), Offset(0f, cornerLength), strokeWidth)
+
+                    // Top-Right Corner
+                    drawLine(cyan, Offset(size.width, 0f), Offset(size.width - cornerLength, 0f), strokeWidth)
+                    drawLine(cyan, Offset(size.width, 0f), Offset(size.width, cornerLength), strokeWidth)
+
+                    // Bottom-Left Corner
+                    drawLine(cyan, Offset(0f, size.height), Offset(cornerLength, size.height), strokeWidth)
+                    drawLine(cyan, Offset(0f, size.height), Offset(0f, size.height - cornerLength), strokeWidth)
+
+                    // Bottom-Right Corner
+                    drawLine(cyan, Offset(size.width, size.height), Offset(size.width - cornerLength, size.height), strokeWidth)
+                    drawLine(cyan, Offset(size.width, size.height), Offset(size.width, size.height - cornerLength), strokeWidth)
+
+                    // Oscillating Laser Beam
+                    val beamY = size.height * laserProgress
+                    drawLine(
+                        brush = Brush.horizontalGradient(
+                            colors = listOf(
+                                Color(0x0000F2D1),
+                                Color(0xFF00F2D1),
+                                Color(0xFFFFFFFF),
+                                Color(0xFF00F2D1),
+                                Color(0x0000F2D1)
+                            )
+                        ),
+                        start = Offset(0f, beamY),
+                        end = Offset(size.width, beamY),
+                        strokeWidth = 3.dp.toPx()
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(18.dp))
+
+            // Instructional Tip Below Reticle
             Box(
                 modifier = Modifier
                     .clip(RoundedCornerShape(8.dp))

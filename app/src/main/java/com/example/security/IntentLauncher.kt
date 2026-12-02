@@ -11,6 +11,12 @@ import android.widget.Toast
 
 object IntentLauncher {
 
+    private fun suppressAppOpen() {
+        runCatching {
+            com.example.ScanProApp.instance.adManager.suppressAppOpenForExternalIntent()
+        }
+    }
+
     fun copyToClipboard(context: Context, text: String, label: String = "ScanPro Content") {
         try {
             val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -24,6 +30,7 @@ object IntentLauncher {
 
     fun openUrlSafely(context: Context, url: String) {
         try {
+            suppressAppOpen()
             val normalized = if (!url.startsWith("http://", ignoreCase = true) && !url.startsWith("https://", ignoreCase = true)) {
                 "https://$url"
             } else {
@@ -42,6 +49,7 @@ object IntentLauncher {
 
     fun promptCall(context: Context, phoneNumber: String) {
         try {
+            suppressAppOpen()
             val clean = phoneNumber.replace("tel:", "").trim()
             val intent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:$clean")).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -54,6 +62,7 @@ object IntentLauncher {
 
     fun sendEmail(context: Context, emailAddress: String, subject: String = "", body: String = "") {
         try {
+            suppressAppOpen()
             val clean = emailAddress.replace("mailto:", "").trim()
             val intent = Intent(Intent.ACTION_SENDTO).apply {
                 data = Uri.parse("mailto:$clean")
@@ -71,6 +80,7 @@ object IntentLauncher {
 
     fun sendSms(context: Context, phoneNumber: String, message: String = "") {
         try {
+            suppressAppOpen()
             val clean = phoneNumber.substringAfter(":").trim()
             val intent = Intent(Intent.ACTION_SENDTO).apply {
                 data = Uri.parse("smsto:$clean")
@@ -85,6 +95,7 @@ object IntentLauncher {
 
     fun openMaps(context: Context, geoUri: String) {
         try {
+            suppressAppOpen()
             val uri = if (geoUri.startsWith("geo:", ignoreCase = true)) Uri.parse(geoUri) else Uri.parse("geo:0,0?q=$geoUri")
             val intent = Intent(Intent.ACTION_VIEW, uri).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -99,6 +110,7 @@ object IntentLauncher {
 
     fun addToContacts(context: Context, name: String, phone: String = "", email: String = "") {
         try {
+            suppressAppOpen()
             val intent = Intent(Intent.ACTION_INSERT, ContactsContract.Contacts.CONTENT_URI).apply {
                 if (name.isNotBlank()) putExtra(ContactsContract.Intents.Insert.NAME, name)
                 if (phone.isNotBlank()) putExtra(ContactsContract.Intents.Insert.PHONE, phone)
@@ -113,6 +125,7 @@ object IntentLauncher {
 
     fun openWifiSettings(context: Context) {
         try {
+            suppressAppOpen()
             val intent = Intent(Settings.ACTION_WIFI_SETTINGS).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
@@ -124,6 +137,7 @@ object IntentLauncher {
 
     fun shareText(context: Context, text: String, title: String = "Share Decoded Code") {
         try {
+            suppressAppOpen()
             val intent = Intent(Intent.ACTION_SEND).apply {
                 type = "text/plain"
                 putExtra(Intent.EXTRA_TEXT, text)
@@ -139,6 +153,7 @@ object IntentLauncher {
 
     fun openAppSettings(context: Context) {
         try {
+            suppressAppOpen()
             val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
                 data = Uri.fromParts("package", context.packageName, null)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)

@@ -1,16 +1,11 @@
 package com.example.ui.home
 
+import android.app.Activity
 import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -22,6 +17,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -31,7 +27,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AddBox
-import androidx.compose.material.icons.filled.ArrowForward
 import androidx.compose.material.icons.filled.CenterFocusStrong
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.CloudDone
@@ -40,8 +35,8 @@ import androidx.compose.material.icons.filled.FilterNone
 import androidx.compose.material.icons.filled.ImageSearch
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Notes
+import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.QrCodeScanner
-import androidx.compose.material.icons.filled.Sensors
 import androidx.compose.material.icons.filled.Verified
 import androidx.compose.material.icons.filled.ViewColumn
 import androidx.compose.material.icons.filled.WifiPassword
@@ -57,7 +52,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -67,6 +61,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.ScanProApp
 import com.example.model.ScanRecord
 import com.example.scanner.ImageQrDecoder
 import com.example.ui.components.RecentScanCard
@@ -86,7 +81,8 @@ fun HomeScreen(
     val storedCount by viewModel.storedCount.collectAsStateWithLifecycle()
     val generatedCount by viewModel.generatedCount.collectAsStateWithLifecycle()
     val recentScans by viewModel.recentScans.collectAsStateWithLifecycle()
-    val isPro by viewModel.isProUser.collectAsStateWithLifecycle()
+    val adFreeRemainingMinutes by ScanProApp.instance.adManager.adFreeRemainingMinutes.collectAsStateWithLifecycle()
+    val isRewardedReady by ScanProApp.instance.adManager.isRewardedAdReady.collectAsStateWithLifecycle()
 
     // Android Photo Picker for Gallery scanning
     val photoPickerLauncher = rememberLauncherForActivityResult(
@@ -96,6 +92,7 @@ fun HomeScreen(
             coroutineScope.launch {
                 val decodeResult = ImageQrDecoder.decodeFromUri(context, uri)
                 decodeResult.onSuccess { record ->
+                    ScanProApp.instance.adManager.recordScanAction()
                     viewModel.saveImportedScan(record) { id ->
                         onNavigate(Screen.ResultDetail.createRoute(id))
                     }
@@ -123,7 +120,7 @@ fun HomeScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .testTag("home_screen_scroll"),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 88.dp),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 20.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             // 1. System Status & Quick Summary HUD Card
@@ -142,12 +139,37 @@ fun HomeScreen(
                 )
             }
 
+            // 2b. Optional Rewarded Ad-Free Pass Bar
+            item {
+                AdFreePassCompactCard(
+                    remainingMinutes = adFreeRemainingMinutes,
+                    isRewardedReady = isRewardedReady,
+                    onWatchAd = {
+                        val activity = context as? Activity
+                        ScanProApp.instance.adManager.showRewardedAd(
+                            activity = activity,
+                            onRewardEarned = {
+                                Toast.makeText(
+                                    context,
+                                    "Ad-Free Pass activated for 30 minutes!",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            },
+                            onUnavailable = { message ->
+                                Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+                            }
+                        )
+                    }
+                )
+            }
+
             // 3. Precision Tools (8 Modes Grid)
             item {
                 PrecisionToolsGrid(
                     onScanQr = { onNavigate(Screen.Scan.defaultRoute) },
                     onBarcode = { onNavigate(Screen.Scan.createRoute("barcode")) },
                     onScanImage = {
+                        ScanProApp.instance.adManager.suppressAppOpenForExternalIntent()
                         photoPickerLauncher.launch(
                             PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                         )
@@ -724,3 +746,90 @@ private fun EmptyScansCard(onStartScan: () -> Unit) {
     }
 }
 
+@Composable
+private fun AdFreePassCompactCard(
+    remainingMinutes: Int,
+    isRewardedReady: Boolean,
+    onWatchAd: () -> Unit
+) {
+    val isActive = remainingMinutes > 0
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        shape = RoundedCornerShape(16.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 56.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .clickable(onClick = onWatchAd)
+            .testTag("home_rewarded_ad_free_card")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(
+                            if (isActive) MaterialTheme.colorScheme.secondaryContainer
+                            else MaterialTheme.colorScheme.primaryContainer
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = if (isActive) Icons.Default.Verified else Icons.Default.PlayCircle,
+                        contentDescription = "Ad-Free Pass",
+                        tint = if (isActive) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+
+                Column {
+                    Text(
+                        text = if (isActive) "Ad-Free Pass Active (${remainingMinutes}m left)" else "Go Ad-Free for 30 Min",
+                        style = MaterialTheme.typography.labelLarge.copy(
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    )
+                    Text(
+                        text = if (isActive) "Tap to add +30m via short video" else "Watch 1 short video to pause all ads",
+                        style = MaterialTheme.typography.bodySmall.copy(
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontSize = 11.sp
+                        )
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.width(8.dp))
+
+            Surface(
+                color = if (isActive) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.primary,
+                shape = RoundedCornerShape(10.dp)
+            ) {
+                Text(
+                    text = when {
+                        isActive -> "+30m"
+                        isRewardedReady -> "Watch"
+                        else -> "Load"
+                    },
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontWeight = FontWeight.Bold,
+                        color = if (isActive) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onPrimary
+                    ),
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                )
+            }
+        }
+    }
+}

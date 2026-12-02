@@ -97,7 +97,7 @@ fun HistoryScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .testTag("history_screen_scroll"),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 88.dp),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 20.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             // 1. Stored records count & Export

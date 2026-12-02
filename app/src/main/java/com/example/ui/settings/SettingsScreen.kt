@@ -1,5 +1,6 @@
 package com.example.ui.settings
 
+import android.app.Activity
 import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -12,27 +13,23 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.FileDownload
+import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.PrivacyTip
-import androidx.compose.material.icons.filled.Security
-import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Verified
-import androidx.compose.material.icons.filled.Vibration
-import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -55,6 +52,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.ScanProApp
 import com.example.ui.components.ScanProTopBar
 import com.example.ui.navigation.Screen
 
@@ -76,6 +74,10 @@ fun SettingsScreen(
     val blockDangerousSchemes by viewModel.blockDangerousSchemes.collectAsStateWithLifecycle()
     val defaultEcc by viewModel.defaultEcc.collectAsStateWithLifecycle()
     val defaultResolution by viewModel.defaultResolution.collectAsStateWithLifecycle()
+
+    val adFreeRemainingMinutes by ScanProApp.instance.adManager.adFreeRemainingMinutes.collectAsStateWithLifecycle()
+    val isRewardedReady by ScanProApp.instance.adManager.isRewardedAdReady.collectAsStateWithLifecycle()
+    val isRewardedLoading by ScanProApp.instance.adManager.isRewardedAdLoading.collectAsStateWithLifecycle()
 
     var showClearDialog by remember { mutableStateOf(false) }
 
@@ -101,12 +103,37 @@ fun SettingsScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .testTag("settings_screen_scroll"),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 88.dp),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 20.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            // 1. Free Full Edition Tier Card (All features unlocked, no monthly subscription)
+            // 1. Free Full Edition Tier Card
             item {
                 ProMembershipCard()
+            }
+
+            // 1b. Rewarded Ad-Free Pass Card
+            item {
+                AdFreePassCard(
+                    remainingMinutes = adFreeRemainingMinutes,
+                    isRewardedReady = isRewardedReady,
+                    isRewardedLoading = isRewardedLoading,
+                    onWatchRewardedAd = {
+                        val activity = context as? Activity
+                        ScanProApp.instance.adManager.showRewardedAd(
+                            activity = activity,
+                            onRewardEarned = {
+                                Toast.makeText(
+                                    context,
+                                    "Reward earned! All ads paused for 30 minutes.",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            },
+                            onUnavailable = { message ->
+                                Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+                            }
+                        )
+                    }
+                )
             }
 
             // 2. Scanner Hardware Preferences
@@ -401,7 +428,7 @@ private fun ProMembershipCard() {
                         }
 
                         Text(
-                            text = "Continuous Batch • UHD Export • Real-Time AI Security • Zero Ads",
+                            text = "Continuous Batch • UHD Export • Safe Link Inspection",
                             style = MaterialTheme.typography.bodySmall.copy(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -418,13 +445,105 @@ private fun ProMembershipCard() {
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text(
-                    text = "100% Free & Open Access — No monthly subscription, no in-app purchases required.",
+                    text = "100% Free & Open Access — All pro scanning and generator tools unlocked.",
                     style = MaterialTheme.typography.bodySmall.copy(
                         color = MaterialTheme.colorScheme.secondary,
                         fontWeight = FontWeight.Medium,
                         fontSize = 12.sp
                     ),
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AdFreePassCard(
+    remainingMinutes: Int,
+    isRewardedReady: Boolean,
+    isRewardedLoading: Boolean,
+    onWatchRewardedAd: () -> Unit
+) {
+    val isActive = remainingMinutes > 0
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        shape = RoundedCornerShape(20.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = if (isActive) "Ad-Free Pass Active" else "30-Minute Ad-Free Pass",
+                        style = MaterialTheme.typography.titleMedium.copy(
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    )
+                    Text(
+                        text = if (isActive) {
+                            "All Banner, Interstitial & App Open ads are paused for $remainingMinutes min."
+                        } else {
+                            "Watch one short rewarded video to enjoy 30 minutes completely ad-free."
+                        },
+                        style = MaterialTheme.typography.bodySmall.copy(
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    )
+                }
+
+                Spacer(modifier = Modifier.width(8.dp))
+
+                Surface(
+                    color = if (isActive) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.primaryContainer,
+                    shape = RoundedCornerShape(8.dp)
+                ) {
+                    Text(
+                        text = if (isActive) "${remainingMinutes}M LEFT" else "REWARD",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontWeight = FontWeight.Bold,
+                            color = if (isActive) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onPrimaryContainer
+                        ),
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                }
+            }
+
+            Button(
+                onClick = onWatchRewardedAd,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .testTag("settings_watch_rewarded_btn"),
+                shape = RoundedCornerShape(12.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.primary
+                )
+            ) {
+                Icon(
+                    imageVector = Icons.Default.PlayCircle,
+                    contentDescription = "Watch Rewarded Video",
+                    modifier = Modifier.size(20.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = when {
+                        isActive -> "Watch Video (+30 Min Ad-Free)"
+                        isRewardedLoading -> "Loading Reward Video..."
+                        isRewardedReady -> "Watch Video • 30 Min Ad-Free"
+                        else -> "Load & Watch Reward Video"
+                    },
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
                 )
             }
         }

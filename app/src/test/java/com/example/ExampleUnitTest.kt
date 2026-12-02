@@ -91,4 +91,25 @@ class ExampleUnitTest {
         assertEquals(512, result.bitmap.height)
         assertTrue(result.isValidated)
     }
+
+    @Test
+    fun adManager_usesExactProductionAdMobIds() {
+        assertEquals("ca-app-pub-5393167223448532~1166515038", com.example.monetization.AdManager.ADMOB_APP_ID)
+        assertEquals("ca-app-pub-5393167223448532/9036501854", com.example.monetization.AdManager.APP_OPEN_AD_UNIT_ID)
+        assertEquals("ca-app-pub-5393167223448532/2166281647", com.example.monetization.AdManager.BANNER_AD_UNIT_ID)
+        assertEquals("ca-app-pub-5393167223448532/1338292460", com.example.monetization.AdManager.INTERSTITIAL_AD_UNIT_ID)
+        assertEquals("ca-app-pub-5393167223448532/7712129121", com.example.monetization.AdManager.REWARDED_AD_UNIT_ID)
+    }
+
+    @Test
+    fun adManager_rewardedAdFreePassDisablesAdsTemporarily() {
+        val app = androidx.test.core.app.ApplicationProvider.getApplicationContext<ScanProApp>()
+        val adManager = app.adManager
+        adManager.setPremiumStatus(false)
+        assertTrue(adManager.isAdsEnabled.value)
+
+        adManager.grantAdFreePass(30 * 60 * 1000L)
+        assertTrue(adManager.adFreeRemainingMinutes.value >= 29)
+        assertEquals(false, adManager.isAdsEnabled.value)
+    }
 }

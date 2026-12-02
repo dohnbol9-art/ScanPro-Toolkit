@@ -8,6 +8,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -143,7 +145,7 @@ fun CreateQrScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .testTag("create_qr_screen_scroll"),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 88.dp),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 20.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             // 1. Engine Status Ribbon
@@ -498,17 +500,20 @@ fun CreateQrScreen(
                         }
 
                         // ECC Level Selector (L, M, Q, H)
-                        Row(
+                        @OptIn(ExperimentalLayoutApi::class)
+                        Column(
                             modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Column {
                                 Text("Error Correction (ECC)", style = MaterialTheme.typography.bodySmall)
                                 Text("Higher ECC enables logo overlay", style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant))
                             }
 
-                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
                                 listOf("L" to "7%", "M" to "15%", "Q" to "25%", "H" to "30%").forEach { (level, pct) ->
                                     val isSelected = eccLevel == level
                                     Box(
@@ -516,7 +521,7 @@ fun CreateQrScreen(
                                             .clip(RoundedCornerShape(8.dp))
                                             .background(if (isSelected) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh)
                                             .clickable { viewModel.setEcc(level) }
-                                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                                            .padding(horizontal = 10.dp, vertical = 6.dp),
                                         contentAlignment = Alignment.Center
                                     ) {
                                         Text(
@@ -533,14 +538,17 @@ fun CreateQrScreen(
                         }
 
                         // Export Resolution Presets (512, 1024, 2048 UHD)
-                        Row(
+                        @OptIn(ExperimentalLayoutApi::class)
+                        Column(
                             modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Text("Export Resolution", style = MaterialTheme.typography.bodySmall)
 
-                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
                                 listOf(512 to "512px", 1024 to "1024px", 2048 to "2048px (UHD)").forEach { (res, label) ->
                                     val isSelected = resolutionSize == res
                                     Box(
@@ -548,7 +556,7 @@ fun CreateQrScreen(
                                             .clip(RoundedCornerShape(8.dp))
                                             .background(if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh)
                                             .clickable { viewModel.setResolution(res) }
-                                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                                            .padding(horizontal = 10.dp, vertical = 6.dp),
                                         contentAlignment = Alignment.Center
                                     ) {
                                         Text(
@@ -601,6 +609,7 @@ fun CreateQrScreen(
 
                     OutlinedButton(
                         onClick = {
+                            com.example.ScanProApp.instance.adManager.suppressAppOpenForExternalIntent()
                             viewModel.shareQr { success, msg ->
                                 if (!success) Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                             }
