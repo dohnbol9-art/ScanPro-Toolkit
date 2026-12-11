@@ -256,7 +256,7 @@ fun ScannerScreen(
                 },
                 onReviewBatch = {
                     if (batchItems.isNotEmpty()) {
-                        onNavigate(Screen.History.route)
+                        onNavigate(Screen.History.defaultRoute)
                     }
                 },
                 modifier = Modifier

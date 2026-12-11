@@ -3,10 +3,13 @@ package com.example.monetization
 import android.app.Activity
 import android.app.Application
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import java.lang.ref.WeakReference
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
@@ -56,8 +59,11 @@ class AdManager(private val application: Application) :
         const val MIN_INTERSTITIAL_INTERVAL_MS = 60_000L
         const val MIN_APP_OPEN_INTERVAL_MS = 60_000L
         const val MIN_BACKGROUND_TIME_FOR_APP_OPEN_MS = 10_000L
+        const val COLD_START_APP_OPEN_WINDOW_MS = 3_500L
         const val AD_EXPIRATION_HOURS = 4L
         const val REWARDED_AD_FREE_DURATION_MS = 30 * 60 * 1000L // 30 minutes
+        private const val MAX_RETRY_ATTEMPTS = 4
+        private val RETRY_DELAYS_MS = longArrayOf(5_000L, 15_000L, 30_000L, 60_000L)
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -67,6 +73,9 @@ class AdManager(private val application: Application) :
 
     private var isProOverride = false
     private val appLaunchTime = System.currentTimeMillis()
+
+    private val _isSdkInitialized = MutableStateFlow(false)
+    val isSdkInitialized: StateFlow<Boolean> = _isSdkInitialized.asStateFlow()
 
     private val _isAdsEnabled = MutableStateFlow(true)
     val isAdsEnabled: StateFlow<Boolean> = _isAdsEnabled.asStateFlow()
@@ -86,6 +95,7 @@ class AdManager(private val application: Application) :
     private var backgroundTimestamp = 0L
     private var suppressAppOpenUntil = 0L
     private var isScannerActive = false
+    private var hasAttemptedColdStartAppOpen = false
 
     // Interstitial state
     private var interstitialAd: InterstitialAd? = null
@@ -93,16 +103,34 @@ class AdManager(private val application: Application) :
     private var interstitialLoadTime = 0L
     private var lastInterstitialShownTime = 0L
     private var scanCountSinceLastAd = 0
+    private var interstitialRetryAttempt = 0
+    private var interstitialRetryRunnable: Runnable? = null
 
     // App Open state
     private var appOpenAd: AppOpenAd? = null
     private var isAppOpenLoading = false
     private var appOpenLoadTime = 0L
     private var lastAppOpenShownTime = 0L
+    private var appOpenRetryAttempt = 0
+    private var appOpenRetryRunnable: Runnable? = null
 
     // Rewarded state
+    private data class PendingRewardedRequest(
+        val activityRef: WeakReference<Activity>,
+        val onRewardEarned: () -> Unit,
+        val onDismissed: (rewarded: Boolean) -> Unit,
+        val onUnavailable: (String) -> Unit
+    )
+
     private var rewardedAd: RewardedAd? = null
     private var rewardedLoadTime = 0L
+    private var rewardedRetryAttempt = 0
+    private var rewardedRetryRunnable: Runnable? = null
+    private var lastRewardedErrorMessage: String? = null
+    private var pendingRewardedRequest: PendingRewardedRequest? = null
+    private var pendingRewardedTimeoutRunnable: Runnable? = null
+
+    private var adFreeTickRunnable: Runnable? = null
 
     init {
         refreshAdFreeStatus()
@@ -114,16 +142,23 @@ class AdManager(private val application: Application) :
     private fun initializeMobileAds() {
         try {
             MobileAds.initialize(application) { initStatus ->
-                Log.d(TAG, "AdMob MobileAds initialized: $initStatus")
-                preloadAds()
+                Log.d(TAG, "AdMob MobileAds initialized: ${initStatus.adapterStatusMap}")
+                runOnMain {
+                    _isSdkInitialized.value = true
+                    preloadAds()
+                }
             }
         } catch (e: Exception) {
             Log.e(TAG, "Failed to initialize AdMob MobileAds", e)
+            runOnMain {
+                _isSdkInitialized.value = true
+            }
         }
     }
 
     fun preloadAds() {
         refreshAdFreeStatus()
+        if (!_isSdkInitialized.value) return
         // Always keep rewarded ad ready so user can opt into Ad-Free Pass anytime
         loadRewardedAd()
         if (!_isAdsEnabled.value) return
@@ -135,8 +170,7 @@ class AdManager(private val application: Application) :
         isProOverride = isPro
         refreshAdFreeStatus()
         if (!_isAdsEnabled.value) {
-            interstitialAd = null
-            appOpenAd = null
+            clearPendingNonRewardedAds()
             Log.d(TAG, "Ads disabled: premium/ad-free active")
         } else {
             preloadAds()
@@ -155,8 +189,17 @@ class AdManager(private val application: Application) :
         suppressAppOpenUntil = System.currentTimeMillis() + durationMs
     }
 
+    private fun clearPendingNonRewardedAds() {
+        interstitialAd = null
+        appOpenAd = null
+        interstitialRetryRunnable?.let { mainHandler.removeCallbacks(it) }
+        appOpenRetryRunnable?.let { mainHandler.removeCallbacks(it) }
+        interstitialRetryRunnable = null
+        appOpenRetryRunnable = null
+    }
+
     /**
-     * Refreshes temporary Ad-Free Pass state from persisted timestamp.
+     * Refreshes temporary Ad-Free Pass state from persisted timestamp and schedules live updates.
      */
     fun refreshAdFreeStatus(): Boolean {
         val now = System.currentTimeMillis()
@@ -169,12 +212,23 @@ class AdManager(private val application: Application) :
         }
         _adFreeRemainingMinutes.value = remainingMins
         val shouldEnableAds = !isProOverride && !isAdFreeActive
+        val wasDisabled = !_isAdsEnabled.value
         if (_isAdsEnabled.value != shouldEnableAds) {
             _isAdsEnabled.value = shouldEnableAds
             if (!shouldEnableAds) {
-                interstitialAd = null
-                appOpenAd = null
+                clearPendingNonRewardedAds()
+            } else if (wasDisabled && _isSdkInitialized.value) {
+                preloadAds()
             }
+        }
+
+        adFreeTickRunnable?.let { mainHandler.removeCallbacks(it) }
+        adFreeTickRunnable = null
+        if (isAdFreeActive) {
+            val delayMs = (adFreeUntil - now).coerceAtMost(30_000L).coerceAtLeast(1_000L)
+            val tick = Runnable { refreshAdFreeStatus() }
+            adFreeTickRunnable = tick
+            mainHandler.postDelayed(tick, delayMs)
         }
         return isAdFreeActive
     }
@@ -206,6 +260,27 @@ class AdManager(private val application: Application) :
         }
     }
 
+    private fun scheduleRetry(
+        attempt: Int,
+        previousRunnable: Runnable?,
+        setRunnable: (Runnable?) -> Unit,
+        onRetry: () -> Unit
+    ): Int {
+        previousRunnable?.let { mainHandler.removeCallbacks(it) }
+        if (attempt >= MAX_RETRY_ATTEMPTS) {
+            setRunnable(null)
+            return attempt
+        }
+        val delayMs = RETRY_DELAYS_MS[attempt.coerceIn(0, RETRY_DELAYS_MS.lastIndex)]
+        val nextRunnable = Runnable {
+            setRunnable(null)
+            onRetry()
+        }
+        setRunnable(nextRunnable)
+        mainHandler.postDelayed(nextRunnable, delayMs)
+        return attempt + 1
+    }
+
     // =========================================================================
     // Interstitial Ad Logic
     // =========================================================================
@@ -214,10 +289,17 @@ class AdManager(private val application: Application) :
         return interstitialAd != null && isWithinExpiration(interstitialLoadTime)
     }
 
-    fun loadInterstitial() {
+    fun loadInterstitial(resetRetry: Boolean = false) {
         runOnMain {
             refreshAdFreeStatus()
-            if (!_isAdsEnabled.value || isInterstitialAvailable() || isInterstitialLoading) return@runOnMain
+            if (resetRetry) {
+                interstitialRetryAttempt = 0
+                interstitialRetryRunnable?.let { mainHandler.removeCallbacks(it) }
+                interstitialRetryRunnable = null
+            }
+            if (!_isSdkInitialized.value || !_isAdsEnabled.value || isInterstitialAvailable() || isInterstitialLoading) {
+                return@runOnMain
+            }
 
             interstitialAd = null
             isInterstitialLoading = true
@@ -232,13 +314,24 @@ class AdManager(private val application: Application) :
                         interstitialAd = ad
                         interstitialLoadTime = Date().time
                         isInterstitialLoading = false
+                        interstitialRetryAttempt = 0
+                        interstitialRetryRunnable?.let { mainHandler.removeCallbacks(it) }
+                        interstitialRetryRunnable = null
                         Log.d(TAG, "Interstitial loaded successfully")
                     }
 
                     override fun onAdFailedToLoad(loadAdError: LoadAdError) {
                         interstitialAd = null
                         isInterstitialLoading = false
-                        Log.w(TAG, "Interstitial failed to load: ${loadAdError.message} (code ${loadAdError.code})")
+                        Log.w(TAG, "Interstitial failed to load: ${loadAdError.message} (code ${loadAdError.code}, domain ${loadAdError.domain})")
+                        if (_isAdsEnabled.value) {
+                            interstitialRetryAttempt = scheduleRetry(
+                                attempt = interstitialRetryAttempt,
+                                previousRunnable = interstitialRetryRunnable,
+                                setRunnable = { interstitialRetryRunnable = it },
+                                onRetry = { loadInterstitial(resetRetry = false) }
+                            )
+                        }
                     }
                 }
             )
@@ -248,7 +341,7 @@ class AdManager(private val application: Application) :
     fun recordScanAction() {
         scanCountSinceLastAd++
         if (!isInterstitialAvailable() && !isInterstitialLoading) {
-            loadInterstitial()
+            loadInterstitial(resetRetry = true)
         }
     }
 
@@ -293,15 +386,15 @@ class AdManager(private val application: Application) :
                         interstitialAd = null
                         lastInterstitialShownTime = System.currentTimeMillis()
                         scanCountSinceLastAd = 0
-                        loadInterstitial()
+                        loadInterstitial(resetRetry = true)
                         onDismissed()
                     }
 
                     override fun onAdFailedToShowFullScreenContent(adError: AdError) {
-                        Log.w(TAG, "Interstitial failed to show: ${adError.message}")
+                        Log.w(TAG, "Interstitial failed to show: ${adError.message} (code ${adError.code})")
                         isShowingAd = false
                         interstitialAd = null
-                        loadInterstitial()
+                        loadInterstitial(resetRetry = true)
                         onDismissed()
                     }
                 }
@@ -311,12 +404,12 @@ class AdManager(private val application: Application) :
                     Log.e(TAG, "Error showing Interstitial", e)
                     isShowingAd = false
                     interstitialAd = null
-                    loadInterstitial()
+                    loadInterstitial(resetRetry = true)
                     onDismissed()
                 }
             } else {
                 if (!isInterstitialAvailable() && !isInterstitialLoading) {
-                    loadInterstitial()
+                    loadInterstitial(resetRetry = false)
                 }
                 onDismissed()
             }
@@ -327,10 +420,17 @@ class AdManager(private val application: Application) :
     // App Open Ad Logic
     // =========================================================================
 
-    fun loadAppOpenAd() {
+    fun loadAppOpenAd(resetRetry: Boolean = false) {
         runOnMain {
             refreshAdFreeStatus()
-            if (!_isAdsEnabled.value || isAppOpenAdAvailable() || isAppOpenLoading) return@runOnMain
+            if (resetRetry) {
+                appOpenRetryAttempt = 0
+                appOpenRetryRunnable?.let { mainHandler.removeCallbacks(it) }
+                appOpenRetryRunnable = null
+            }
+            if (!_isSdkInitialized.value || !_isAdsEnabled.value || isAppOpenAdAvailable() || isAppOpenLoading) {
+                return@runOnMain
+            }
 
             appOpenAd = null
             isAppOpenLoading = true
@@ -345,13 +445,31 @@ class AdManager(private val application: Application) :
                         appOpenAd = ad
                         appOpenLoadTime = Date().time
                         isAppOpenLoading = false
+                        appOpenRetryAttempt = 0
+                        appOpenRetryRunnable?.let { mainHandler.removeCallbacks(it) }
+                        appOpenRetryRunnable = null
                         Log.d(TAG, "App Open Ad loaded successfully")
+
+                        // If this finished loading cleanly right after cold launch while still on Home, show once
+                        val withinColdWindow = (System.currentTimeMillis() - appLaunchTime) <= COLD_START_APP_OPEN_WINDOW_MS
+                        if (!hasAttemptedColdStartAppOpen && backgroundTimestamp == 0L && withinColdWindow) {
+                            hasAttemptedColdStartAppOpen = true
+                            currentActivity?.let { showAppOpenAdIfAvailable(it) }
+                        }
                     }
 
                     override fun onAdFailedToLoad(loadAdError: LoadAdError) {
                         appOpenAd = null
                         isAppOpenLoading = false
-                        Log.w(TAG, "App Open Ad failed to load: ${loadAdError.message} (code ${loadAdError.code})")
+                        Log.w(TAG, "App Open Ad failed to load: ${loadAdError.message} (code ${loadAdError.code}, domain ${loadAdError.domain})")
+                        if (_isAdsEnabled.value) {
+                            appOpenRetryAttempt = scheduleRetry(
+                                attempt = appOpenRetryAttempt,
+                                previousRunnable = appOpenRetryRunnable,
+                                setRunnable = { appOpenRetryRunnable = it },
+                                onRetry = { loadAppOpenAd(resetRetry = false) }
+                            )
+                        }
                     }
                 }
             )
@@ -380,18 +498,19 @@ class AdManager(private val application: Application) :
                 return@runOnMain
             }
 
-            if (now - lastAppOpenShownTime < MIN_APP_OPEN_INTERVAL_MS) {
+            if (lastAppOpenShownTime > 0L && now - lastAppOpenShownTime < MIN_APP_OPEN_INTERVAL_MS) {
                 Log.d(TAG, "App Open Ad suppressed: interval cooldown active")
                 return@runOnMain
             }
 
             if (!isAppOpenAdAvailable()) {
-                loadAppOpenAd()
+                loadAppOpenAd(resetRetry = false)
                 return@runOnMain
             }
 
             val ad = appOpenAd ?: return@runOnMain
             isShowingAd = true
+            hasAttemptedColdStartAppOpen = true
             ad.fullScreenContentCallback = object : FullScreenContentCallback() {
                 override fun onAdShowedFullScreenContent() {
                     isShowingAd = true
@@ -403,14 +522,14 @@ class AdManager(private val application: Application) :
                     isShowingAd = false
                     appOpenAd = null
                     lastAppOpenShownTime = System.currentTimeMillis()
-                    loadAppOpenAd()
+                    loadAppOpenAd(resetRetry = true)
                 }
 
                 override fun onAdFailedToShowFullScreenContent(adError: AdError) {
-                    Log.w(TAG, "App Open Ad failed to show: ${adError.message}")
+                    Log.w(TAG, "App Open Ad failed to show: ${adError.message} (code ${adError.code})")
                     isShowingAd = false
                     appOpenAd = null
-                    loadAppOpenAd()
+                    loadAppOpenAd(resetRetry = true)
                 }
             }
             try {
@@ -419,7 +538,7 @@ class AdManager(private val application: Application) :
                 Log.e(TAG, "Error showing App Open Ad", e)
                 isShowingAd = false
                 appOpenAd = null
-                loadAppOpenAd()
+                loadAppOpenAd(resetRetry = true)
             }
         }
     }
@@ -432,12 +551,34 @@ class AdManager(private val application: Application) :
         return rewardedAd != null && isWithinExpiration(rewardedLoadTime)
     }
 
-    fun loadRewardedAd() {
+    private fun hasNetworkConnection(): Boolean {
+        return runCatching {
+            val cm = application.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                ?: return true
+            val network = cm.activeNetwork ?: return false
+            val caps = cm.getNetworkCapabilities(network) ?: return false
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        }.getOrDefault(true)
+    }
+
+    private fun clearPendingRewardedRequest() {
+        pendingRewardedTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+        pendingRewardedTimeoutRunnable = null
+        pendingRewardedRequest = null
+    }
+
+    fun loadRewardedAd(resetRetry: Boolean = false) {
         runOnMain {
+            if (resetRetry) {
+                rewardedRetryAttempt = 0
+                rewardedRetryRunnable?.let { mainHandler.removeCallbacks(it) }
+                rewardedRetryRunnable = null
+            }
             if (isRewardedAdAvailable() || _isRewardedAdLoading.value) {
                 _isRewardedAdReady.value = isRewardedAdAvailable()
                 return@runOnMain
             }
+            if (!_isSdkInitialized.value) return@runOnMain
 
             rewardedAd = null
             _isRewardedAdReady.value = false
@@ -454,14 +595,54 @@ class AdManager(private val application: Application) :
                         rewardedLoadTime = Date().time
                         _isRewardedAdLoading.value = false
                         _isRewardedAdReady.value = true
+                        rewardedRetryAttempt = 0
+                        lastRewardedErrorMessage = null
+                        rewardedRetryRunnable?.let { mainHandler.removeCallbacks(it) }
+                        rewardedRetryRunnable = null
                         Log.d(TAG, "Rewarded Ad loaded successfully")
+
+                        val pending = pendingRewardedRequest
+                        if (pending != null) {
+                            clearPendingRewardedRequest()
+                            val act = pending.activityRef.get()
+                            if (isActivityUsable(act)) {
+                                showRewardedAd(
+                                    activity = act,
+                                    onRewardEarned = pending.onRewardEarned,
+                                    onDismissed = pending.onDismissed,
+                                    onUnavailable = pending.onUnavailable
+                                )
+                            }
+                        }
                     }
 
                     override fun onAdFailedToLoad(loadAdError: LoadAdError) {
                         rewardedAd = null
                         _isRewardedAdLoading.value = false
                         _isRewardedAdReady.value = false
-                        Log.w(TAG, "Rewarded Ad failed to load: ${loadAdError.message} (code ${loadAdError.code})")
+                        val errorMsg = when (loadAdError.code) {
+                            AdRequest.ERROR_CODE_NETWORK_ERROR ->
+                                "No internet connection for reward video. Check network and try again."
+                            AdRequest.ERROR_CODE_NO_FILL ->
+                                "AdMob currently has no reward video fill for this app. Try again shortly."
+                            else ->
+                                "Reward video temporarily unavailable (code ${loadAdError.code}). Try again shortly."
+                        }
+                        lastRewardedErrorMessage = errorMsg
+                        Log.w(TAG, "Rewarded Ad failed to load: ${loadAdError.message} (code ${loadAdError.code}, domain ${loadAdError.domain})")
+
+                        val pending = pendingRewardedRequest
+                        if (pending != null) {
+                            clearPendingRewardedRequest()
+                            pending.onUnavailable(errorMsg)
+                        }
+
+                        rewardedRetryAttempt = scheduleRetry(
+                            attempt = rewardedRetryAttempt,
+                            previousRunnable = rewardedRetryRunnable,
+                            setRunnable = { rewardedRetryRunnable = it },
+                            onRetry = { loadRewardedAd(resetRetry = false) }
+                        )
                     }
                 }
             )
@@ -487,16 +668,42 @@ class AdManager(private val application: Application) :
             }
 
             if (!isRewardedAdAvailable()) {
-                loadRewardedAd()
-                onUnavailable("Loading reward video, please try again in a moment.")
+                if (!hasNetworkConnection()) {
+                    onUnavailable("No internet connection. Connect to Wi-Fi or mobile data and try again.")
+                    return@runOnMain
+                }
+
+                // Queue automatic display as soon as the active/new load completes
+                clearPendingRewardedRequest()
+                pendingRewardedRequest = PendingRewardedRequest(
+                    activityRef = WeakReference(targetActivity!!),
+                    onRewardEarned = onRewardEarned,
+                    onDismissed = onDismissed,
+                    onUnavailable = onUnavailable
+                )
+                val timeoutRunnable = Runnable {
+                    val timedOut = pendingRewardedRequest
+                    if (timedOut != null) {
+                        clearPendingRewardedRequest()
+                        val msg = lastRewardedErrorMessage
+                            ?: "Reward video took too long to load. Please try again in a moment."
+                        timedOut.onUnavailable(msg)
+                    }
+                }
+                pendingRewardedTimeoutRunnable = timeoutRunnable
+                mainHandler.postDelayed(timeoutRunnable, 12_000L)
+
+                loadRewardedAd(resetRetry = true)
                 return@runOnMain
             }
 
             val ad = rewardedAd ?: run {
-                loadRewardedAd()
+                loadRewardedAd(resetRetry = true)
                 onUnavailable("Loading reward video, please try again in a moment.")
                 return@runOnMain
             }
+
+            clearPendingRewardedRequest()
 
             var rewardGranted = false
             isShowingAd = true
@@ -511,16 +718,16 @@ class AdManager(private val application: Application) :
                     isShowingAd = false
                     rewardedAd = null
                     _isRewardedAdReady.value = false
-                    loadRewardedAd()
+                    loadRewardedAd(resetRetry = true)
                     onDismissed(rewardGranted)
                 }
 
                 override fun onAdFailedToShowFullScreenContent(adError: AdError) {
-                    Log.w(TAG, "Rewarded Ad failed to show: ${adError.message}")
+                    Log.w(TAG, "Rewarded Ad failed to show: ${adError.message} (code ${adError.code})")
                     isShowingAd = false
                     rewardedAd = null
                     _isRewardedAdReady.value = false
-                    loadRewardedAd()
+                    loadRewardedAd(resetRetry = true)
                     onUnavailable("Reward video could not be displayed right now.")
                 }
             }
@@ -537,7 +744,7 @@ class AdManager(private val application: Application) :
                 isShowingAd = false
                 rewardedAd = null
                 _isRewardedAdReady.value = false
-                loadRewardedAd()
+                loadRewardedAd(resetRetry = true)
                 onUnavailable("Reward video unavailable right now.")
             }
         }
@@ -556,7 +763,7 @@ class AdManager(private val application: Application) :
         Log.d(TAG, "App foregrounded (timeInBackground=${timeInBackground}ms)")
 
         val isWarmResume = backgroundTimestamp > 0L && timeInBackground >= MIN_BACKGROUND_TIME_FOR_APP_OPEN_MS
-        val isImmediateColdStart = backgroundTimestamp == 0L && (now - appLaunchTime) < 3_000L
+        val isImmediateColdStart = backgroundTimestamp == 0L && (now - appLaunchTime) < COLD_START_APP_OPEN_WINDOW_MS
 
         if (isWarmResume || isImmediateColdStart) {
             currentActivity?.let { activity ->
@@ -564,8 +771,14 @@ class AdManager(private val application: Application) :
             }
         }
 
-        // Keep ads preloaded when returning to foreground
-        preloadAds()
+        // Reset retry counters and keep ads preloaded when returning to foreground
+        if (_isSdkInitialized.value) {
+            loadRewardedAd(resetRetry = true)
+            if (_isAdsEnabled.value) {
+                loadInterstitial(resetRetry = true)
+                loadAppOpenAd(resetRetry = true)
+            }
+        }
     }
 
     override fun onStop(owner: LifecycleOwner) {
@@ -598,6 +811,9 @@ class AdManager(private val application: Application) :
     override fun onActivityDestroyed(activity: Activity) {
         if (currentActivity === activity) {
             currentActivity = null
+        }
+        if (pendingRewardedRequest?.activityRef?.get() === activity) {
+            clearPendingRewardedRequest()
         }
     }
 }

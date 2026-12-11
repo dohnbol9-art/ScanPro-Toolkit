@@ -83,6 +83,7 @@ fun HomeScreen(
     val recentScans by viewModel.recentScans.collectAsStateWithLifecycle()
     val adFreeRemainingMinutes by ScanProApp.instance.adManager.adFreeRemainingMinutes.collectAsStateWithLifecycle()
     val isRewardedReady by ScanProApp.instance.adManager.isRewardedAdReady.collectAsStateWithLifecycle()
+    val isRewardedLoading by ScanProApp.instance.adManager.isRewardedAdLoading.collectAsStateWithLifecycle()
 
     // Android Photo Picker for Gallery scanning
     val photoPickerLauncher = rememberLauncherForActivityResult(
@@ -144,6 +145,7 @@ fun HomeScreen(
                 AdFreePassCompactCard(
                     remainingMinutes = adFreeRemainingMinutes,
                     isRewardedReady = isRewardedReady,
+                    isRewardedLoading = isRewardedLoading,
                     onWatchAd = {
                         val activity = context as? Activity
                         ScanProApp.instance.adManager.showRewardedAd(
@@ -750,6 +752,7 @@ private fun EmptyScansCard(onStartScan: () -> Unit) {
 private fun AdFreePassCompactCard(
     remainingMinutes: Int,
     isRewardedReady: Boolean,
+    isRewardedLoading: Boolean,
     onWatchAd: () -> Unit
 ) {
     val isActive = remainingMinutes > 0
@@ -820,6 +823,7 @@ private fun AdFreePassCompactCard(
                 Text(
                     text = when {
                         isActive -> "+30m"
+                        isRewardedLoading -> "Loading"
                         isRewardedReady -> "Watch"
                         else -> "Load"
                     },

@@ -18,7 +18,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.FileDownload
@@ -80,6 +82,7 @@ fun SettingsScreen(
     val isRewardedLoading by ScanProApp.instance.adManager.isRewardedAdLoading.collectAsStateWithLifecycle()
 
     var showClearDialog by remember { mutableStateOf(false) }
+    var showPrivacyDialog by remember { mutableStateOf(false) }
 
     Column(
         modifier = modifier
@@ -327,13 +330,30 @@ fun SettingsScreen(
                         Spacer(modifier = Modifier.height(8.dp))
 
                         Text(
-                            text = "Version 1.0.0 (Build 1042-PRO) • Android 15 Ready",
+                            text = "Version 1.0.0 • Package: com.aistudio.scanpro.tklt",
                             style = MaterialTheme.typography.labelSmall.copy(
                                 color = MaterialTheme.colorScheme.outline,
                                 fontSize = 10.sp,
                                 fontFamily = FontFamily.Monospace
                             )
                         )
+
+                        Spacer(modifier = Modifier.height(8.dp))
+
+                        TextButton(
+                            onClick = { showPrivacyDialog = true },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("settings_privacy_policy_btn")
+                        ) {
+                            Text(
+                                text = "View Privacy Policy",
+                                style = MaterialTheme.typography.labelLarge.copy(
+                                    color = MaterialTheme.colorScheme.primary,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            )
+                        }
                     }
                 }
             }
@@ -361,6 +381,55 @@ fun SettingsScreen(
             dismissButton = {
                 TextButton(onClick = { showClearDialog = false }) {
                     Text("Cancel")
+                }
+            }
+        )
+    }
+
+    if (showPrivacyDialog) {
+        AlertDialog(
+            onDismissRequest = { showPrivacyDialog = false },
+            title = {
+                Text(
+                    text = "Privacy Policy",
+                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
+                )
+            },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = "ScanPro Toolkit (com.aistudio.scanpro.tklt)",
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            color = MaterialTheme.colorScheme.primary,
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    )
+                    Text(
+                        text = "1. Camera & Photo Picker: Camera frames and selected gallery images are decoded strictly on-device. No camera imagery is uploaded to our servers.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    Text(
+                        text = "2. Local History Vault: Scanned codes, generated QR codes, and preferences remain stored locally on your device. You can export or clear them at any time in Settings.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    Text(
+                        text = "3. Advertising (Google AdMob): This app displays Banner, Interstitial, App Open, and optional Rewarded Ads via Google AdMob, which may process your Advertising ID (AD_ID), IP address, and ad diagnostics under Google's Privacy Policy.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    Text(
+                        text = "4. Contact: For privacy questions, email kefayetullah10000@gmail.com.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showPrivacyDialog = false }) {
+                    Text("Close")
                 }
             }
         )

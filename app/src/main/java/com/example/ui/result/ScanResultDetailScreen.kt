@@ -273,7 +273,7 @@ fun ScanResultDetailScreen(
                     onRescan = {
                         val activity = context as? android.app.Activity
                         com.example.ScanProApp.instance.adManager.showInterstitial(activity) {
-                            onNavigate(Screen.Scan.route)
+                            onNavigate(Screen.Scan.defaultRoute)
                         }
                     }
                 )
